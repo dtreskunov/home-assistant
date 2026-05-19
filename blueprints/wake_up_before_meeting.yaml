@@ -82,6 +82,12 @@ blueprint:
       default: "your nightstand"
       selector:
         text:
+    person_entity:
+      name: Person
+      description: "Your person entity for presence detection (alarm only fires when home)"
+      selector:
+        entity:
+          domain: person
     reset_time:
       name: Nightly Reset Time
       description: "Time to automatically reset the toggle to ON each night"
@@ -112,10 +118,13 @@ action:
             target:
               entity_id: !input still_in_bed_entity
 
-      # --- Calendar event: announce if still in bed ---
+      # --- Calendar event: announce if still in bed and home ---
       - conditions:
           - condition: trigger
             id: "calendar_event"
+          - condition: state
+            entity_id: !input person_entity
+            state: "home"
           - condition: state
             entity_id: !input still_in_bed_entity
             state: "on"
