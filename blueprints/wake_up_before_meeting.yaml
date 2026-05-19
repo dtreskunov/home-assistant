@@ -1,0 +1,170 @@
+blueprint:
+  name: "Wake Up Before Meeting (TTS)"
+  description: >
+    Announces upcoming calendar events via TTS when you're still in bed.
+    Repeats every 10 minutes at increased volume until dismissed by button press.
+    The spoken message includes the event title, minutes until it starts, and
+    where to find the dismiss button.
+
+    This blueprint is fully self-contained: it resets the "still in bed" toggle
+    overnight and handles the announcement + repeat logic. The only external
+    requirement is that your dismiss button (physical or dashboard) calls
+    input_boolean.turn_off on the selected toggle.
+
+    Prerequisites:
+      - Create an input_boolean helper (Settings → Helpers → Toggle) named
+        e.g. "Still In Bed"
+      - A media player entity (smart speaker, etc.)
+      - A TTS engine entity (e.g. tts.google_en_com)
+      - A local calendar with synced events
+      - A button/switch that turns OFF the input_boolean when pressed
+  domain: automation
+  input:
+    calendar_entity:
+      name: Calendar
+      description: "Calendar entity to monitor for upcoming events"
+      selector:
+        entity:
+          domain: calendar
+    time_before_event:
+      name: Announce Before Event
+      description: >
+        How long before the event to start announcing.
+        Use negative duration format (e.g. -0:30:00 = 30 min before).
+      default: "-0:30:00"
+      selector:
+        text:
+    media_player_entity:
+      name: Media Player
+      description: "Speaker for TTS announcements"
+      selector:
+        entity:
+          domain: media_player
+    tts_entity:
+      name: TTS Engine
+      description: "Text-to-speech engine entity (e.g. tts.google_en_com)"
+      selector:
+        entity:
+          domain: tts
+    initial_volume:
+      name: Initial Volume
+      description: "Volume level for the first announcement"
+      default: 0.4
+      selector:
+        number:
+          min: 0.1
+          max: 1.0
+          step: 0.05
+          mode: slider
+    repeat_volume:
+      name: Repeat Volume
+      description: "Louder volume for repeat announcements (after 10 min)"
+      default: 0.7
+      selector:
+        number:
+          min: 0.1
+          max: 1.0
+          step: 0.05
+          mode: slider
+    still_in_bed_entity:
+      name: Still In Bed Toggle
+      description: >
+        Input boolean representing bed status.
+        ON = still in bed, OFF = up (dismissed by button).
+      selector:
+        entity:
+          domain: input_boolean
+    button_location:
+      name: Button Location
+      description: >
+        Description of where the dismiss button is located.
+        This is spoken in the TTS message so you know where to go.
+      default: "your nightstand"
+      selector:
+        text:
+    reset_time:
+      name: Nightly Reset Time
+      description: "Time to automatically reset the toggle to ON each night"
+      default: "03:00:00"
+      selector:
+        time:
+
+mode: restart
+
+trigger:
+  - id: "calendar_event"
+    platform: calendar
+    event: start
+    entity_id: !input calendar_entity
+    offset: !input time_before_event
+  - id: "nightly_reset"
+    platform: time
+    at: !input reset_time
+
+action:
+  - choose:
+      # --- Nightly reset: turn the toggle back ON ---
+      - conditions:
+          - condition: trigger
+            id: "nightly_reset"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input still_in_bed_entity
+
+      # --- Calendar event: announce if still in bed ---
+      - conditions:
+          - condition: trigger
+            id: "calendar_event"
+          - condition: state
+            entity_id: !input still_in_bed_entity
+            state: "on"
+        sequence:
+          - variables:
+              event_title: "{{ trigger.calendar_event.summary }}"
+              event_start: "{{ trigger.calendar_event.start }}"
+              button_loc: !input button_location
+
+          # First announcement at initial volume
+          - service: media_player.volume_set
+            target:
+              entity_id: !input media_player_entity
+            data:
+              volume_level: !input initial_volume
+          - service: tts.speak
+            target:
+              entity_id: !input tts_entity
+            data:
+              media_player_entity_id: !input media_player_entity
+              message: >
+                Good morning! {{ event_title }} starts in
+                {{ ((as_timestamp(event_start) - as_timestamp(now())) / 60) | round(0) }}
+                minutes. Press the button on {{ button_loc }} to dismiss this alarm.
+
+          # Repeat every 10 minutes at louder volume until dismissed
+          - repeat:
+              while:
+                - condition: state
+                  entity_id: !input still_in_bed_entity
+                  state: "on"
+              sequence:
+                - delay:
+                    minutes: 10
+                # Re-check after the delay (button may have been pressed during wait)
+                - condition: state
+                  entity_id: !input still_in_bed_entity
+                  state: "on"
+                - service: media_player.volume_set
+                  target:
+                    entity_id: !input media_player_entity
+                  data:
+                    volume_level: !input repeat_volume
+                - service: tts.speak
+                  target:
+                    entity_id: !input tts_entity
+                  data:
+                    media_player_entity_id: !input media_player_entity
+                    message: >
+                      You are still in bed! {{ event_title }} starts in
+                      {{ ((as_timestamp(event_start) - as_timestamp(now())) / 60) | round(0) }}
+                      minutes. Press the button on {{ button_loc }} to stop this alarm.
